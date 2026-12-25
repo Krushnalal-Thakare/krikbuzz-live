@@ -1,0 +1,916 @@
+import React, {
+  useEffect,
+  useState,
+  useCallback
+} from "react";
+
+import {
+  Trophy,
+  Radio,
+  Send,
+  Search,
+  UserRound,
+  Tv,
+  BarChart3
+} from "lucide-react";
+
+import "./App.css";
+
+const API_URL = "http://10.55.170.34:5000";
+const MATCH_ID = "demo";
+
+const playerPhotos = {
+  "Virat Kohli": "/players/virat-kohli.jpg",
+  "Suryakumar Yadav": "/players/suryakumar-yadav.jpg",
+  "Rohit Sharma": "/players/rohit-sharma.jpg",
+  "Hardik Pandya": "/players/hardik-pandya.jpg",
+  "MS Dhoni": "/players/ms-dhoni.jpg"
+};
+
+function PlayerAvatar({ name, className = "player-avatar" }) {
+  const [failed, setFailed] = useState(false);
+  const photo = playerPhotos[name];
+
+  return (
+    <div className={className}>
+      {photo && !failed ? (
+        <img
+          src={photo}
+          alt={name || "Player"}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span>
+          {name ? name.charAt(0).toUpperCase() : "🏏"}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export default function Dashboard({ initialShowLogin = false }) {
+
+  const [match, setMatch] = useState(null);
+  const [balls, setBalls] = useState([]);
+  const [scorecard, setScorecard] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [chat, setChat] = useState([]);
+
+  const [message, setMessage] = useState("");
+  const [activeTab, setActiveTab] = useState("commentary");
+
+  const [loading, setLoading] = useState(false);
+  const [showLogin, setShowLogin] = useState(initialShowLogin);
+  const [loginMode, setLoginMode] = useState("login");
+
+  const [auth, setAuth] = useState({
+    name: "",
+    email: "",
+    password: ""
+  });
+
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(
+        localStorage.getItem("krikbuzz_user")
+      ) || null;
+    } catch {
+      return null;
+    }
+  });
+
+  const token = localStorage.getItem("krikbuzz_token");
+
+  // OPEN LOGIN WHEN REQUESTED FROM WELCOME
+  useEffect(() => {
+    if (initialShowLogin) {
+      setShowLogin(true);
+    }
+  }, [initialShowLogin]);
+
+  // LOAD LIVE DATA
+  const loadData = useCallback(async () => {
+    try {
+      const matchesRes = await fetch(
+        `${API_URL}/api/matches`
+      );
+
+      let latestMatch = null;
+
+      if (matchesRes.ok) {
+        const data = await matchesRes.json();
+        const list = Array.isArray(data)
+          ? data
+          : data.matches || [];
+
+        latestMatch = list.find(
+          item => item.id === MATCH_ID
+        );
+
+        if (latestMatch) {
+          setMatch(latestMatch);
+        }
+      }
+
+      const since = Math.max(
+        0,
+        Number(latestMatch?.latestSeq || 0) - 50
+      );
+
+      const [
+        ballsRes,
+        scoreRes,
+        summaryRes,
+        chatRes
+      ] = await Promise.all([
+        fetch(
+          `${API_URL}/api/matches/${MATCH_ID}/balls?since=${since}`
+        ),
+        fetch(
+          `${API_URL}/api/matches/${MATCH_ID}/scorecard`
+        ),
+        fetch(
+          `${API_URL}/api/matches/${MATCH_ID}/innings-summary`
+        ),
+        fetch(
+          `${API_URL}/api/matches/${MATCH_ID}/chat`
+        )
+      ]);
+
+      if (ballsRes.ok) {
+        const data = await ballsRes.json();
+
+        const list = Array.isArray(data)
+          ? data
+          : data.balls || [];
+
+        setBalls(list);
+      }
+
+      if (scoreRes.ok) {
+        const data = await scoreRes.json();
+
+        setScorecard(
+          Array.isArray(data)
+            ? data
+            : data.players || []
+        );
+      }
+
+      if (summaryRes.ok) {
+        setSummary(await summaryRes.json());
+      }
+
+      if (chatRes.ok) {
+        const data = await chatRes.json();
+
+        setChat(
+          Array.isArray(data)
+            ? data
+            : data.messages || []
+        );
+      }
+
+    } catch (error) {
+      console.error("Live data error:", error.message);
+    }
+  }, []);
+
+  // AUTO REFRESH
+  useEffect(() => {
+    loadData();
+
+    const timer = setInterval(loadData, 3000);
+
+    return () => clearInterval(timer);
+  }, [loadData]);
+
+  // SCORE
+  const score = match?.score || "0/0";
+  const overs = match?.overs || "0.0";
+  const runRate = match?.runRate || "0.00";
+
+  const target = Number(match?.target || 0);
+  const runsNeeded = Number(match?.runsNeeded || 0);
+  const ballsRemaining = Number(match?.ballsRemaining || 0);
+
+  const requiredRate = ballsRemaining > 0
+    ? (runsNeeded * 6 / ballsRemaining).toFixed(2)
+    : "0.00";
+
+  // BALLS
+  const latestBall = balls.length
+    ? balls[balls.length - 1]
+    : null;
+
+  const recentBalls = [...balls].slice(-6).reverse();
+
+  const commentaryBalls = [...balls]
+    .slice(-30)
+    .reverse();
+
+  const displayBall = ball => {
+    if (ball.wicket) return "W";
+    if (ball.extra_type === "wide") return "WD";
+    if (ball.extra_type === "noball") return "NB";
+
+    return ball.runs ?? 0;
+  };
+
+  // LOGIN / SIGNUP
+  const handleAuth = async event => {
+    event.preventDefault();
+    setLoading(true);
+
+    try {
+      const endpoint =
+        loginMode === "login" ? "login" : "signup";
+
+      const payload = loginMode === "signup"
+        ? auth
+        : {
+            email: auth.email,
+            password: auth.password
+          };
+
+      const res = await fetch(
+        `${API_URL}/api/auth/${endpoint}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(payload)
+        }
+      );
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(
+          data.error || "Authentication failed"
+        );
+      }
+
+      localStorage.setItem(
+        "krikbuzz_token",
+        data.token
+      );
+
+      localStorage.setItem(
+        "krikbuzz_user",
+        JSON.stringify(data.user)
+      );
+
+      setUser(data.user);
+      setShowLogin(false);
+
+      setAuth({
+        name: "",
+        email: "",
+        password: ""
+      });
+
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // LOGOUT
+  const logout = () => {
+    localStorage.removeItem("krikbuzz_token");
+    localStorage.removeItem("krikbuzz_user");
+
+    setUser(null);
+  };
+
+  // CHAT
+  const sendMessage = async event => {
+    event.preventDefault();
+
+    if (!message.trim()) return;
+
+    if (!token) {
+      setShowLogin(true);
+      return;
+    }
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/matches/${MATCH_ID}/chat`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            text: message.trim()
+          })
+        }
+      );
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(
+          data.error || "Message could not be sent"
+        );
+      }
+
+      setMessage("");
+      loadData();
+
+    } catch (error) {
+      alert(error.message);
+    }
+  };
+
+  return (
+    <div className="app">
+
+      {/* NAVBAR */}
+      <header className="navbar">
+
+        <div className="logo">
+          KRIK<span>BUZZ</span><b>🏏</b>
+        </div>
+
+        <nav className="nav-links">
+          <a className="active" href="#home">HOME</a>
+          <a href="#scorecard">SCORECARD</a>
+          <a href="#commentary">COMMENTARY</a>
+          <a href="#fan-zone">FAN ZONE</a>
+        </nav>
+
+        <div className="nav-actions">
+
+          <span className="live-nav">
+            <i /> LIVE
+          </span>
+
+          <Search />
+          <UserRound />
+
+          {user ? (
+            <button
+              className="login-btn"
+              onClick={logout}
+            >
+              LOGOUT
+            </button>
+          ) : (
+            <button
+              className="login-btn"
+              onClick={() => setShowLogin(true)}
+            >
+              LOGIN
+            </button>
+          )}
+
+          <button className="watch-btn">
+            <Tv size={18} />
+            WATCH LIVE
+          </button>
+
+        </div>
+      </header>
+
+      {/* DASHBOARD */}
+      <main className="dashboard" id="home">
+
+        <section className="main-column">
+
+          {/* MATCH HERO */}
+          <section className="hero">
+
+            <div className="hero-content">
+
+              <p className="match-type">
+                INTERNATIONAL / T20
+              </p>
+
+              <div className="teams">
+
+                <div className="team">
+                  <img
+                    className="team-flag"
+                    src="https://flagcdn.com/w80/in.png"
+                    alt="India"
+                  />
+                  <span>INDIA</span>
+                </div>
+
+                <span className="versus">VS</span>
+
+                <div className="team">
+                  <span>AUSTRALIA</span>
+                  <img
+                    className="team-flag"
+                    src="https://flagcdn.com/w80/au.png"
+                    alt="Australia"
+                  />
+                </div>
+
+              </div>
+
+              <p className="venue">
+                📍 {match?.venue || "Wankhede Stadium, Mumbai"}
+              </p>
+
+              <span className="live-badge">
+                ● {match?.status || "LIVE"}
+              </span>
+
+              <div className="hero-score">
+                <h1>{score}</h1>
+
+                <p>
+                  OVERS {overs} • CURRENT INNINGS
+                </p>
+              </div>
+
+            </div>
+          </section>
+
+          {/* STATS */}
+          <section className="stats-card">
+
+            <div>
+              <span>RUN RATE</span>
+              <strong>{runRate}</strong>
+            </div>
+
+            <div>
+              <span>REQUIRED RATE</span>
+              <strong className="orange">
+                {requiredRate}
+              </strong>
+            </div>
+
+            <div>
+              <span>TARGET</span>
+              <strong>{target}</strong>
+            </div>
+
+            <div>
+              <span>RUNS NEEDED</span>
+              <strong>{runsNeeded}</strong>
+            </div>
+
+            <div>
+              <span>BALLS LEFT</span>
+              <strong>{ballsRemaining}</strong>
+            </div>
+
+          </section>
+
+          {/* LAST BALLS */}
+          <section className="last-balls panel">
+
+            <div className="panel-heading">
+              <h3>LAST 6 BALLS</h3>
+              <span className="red-live">● LIVE</span>
+            </div>
+
+            <div className="ball-list">
+
+              {recentBalls.length > 0 ? (
+                recentBalls.map(ball => (
+                  <span
+                    key={ball.id || ball.seq}
+                    className={`ball ${
+                      ball.wicket
+                        ? "wicket"
+                        : ball.runs === 4 || ball.runs === 6
+                          ? "boundary"
+                          : ""
+                    }`}
+                  >
+                    {displayBall(ball)}
+                  </span>
+                ))
+              ) : (
+                <span>Waiting for balls...</span>
+              )}
+
+            </div>
+          </section>
+
+          {/* COVERAGE */}
+          <section
+            className="coverage panel"
+            id="commentary"
+          >
+
+            <div className="coverage-heading">
+
+              <div>
+                <span className="subheading">
+                  MATCH COVERAGE
+                </span>
+
+                <h2>Live Match Centre</h2>
+              </div>
+
+              <span className="red-badge">
+                ● LIVE
+              </span>
+
+            </div>
+
+            <div className="tabs">
+
+              <button
+                className={
+                  activeTab === "commentary" ? "selected" : ""
+                }
+                onClick={() => setActiveTab("commentary")}
+              >
+                <Radio size={18} />
+                COMMENTARY
+              </button>
+
+              <button
+                className={
+                  activeTab === "scorecard" ? "selected" : ""
+                }
+                onClick={() => setActiveTab("scorecard")}
+              >
+                <Trophy size={18} />
+                SCORECARD
+              </button>
+
+            </div>
+
+            {/* COMMENTARY */}
+            {activeTab === "commentary" ? (
+
+              <div className="commentary-list">
+
+                {commentaryBalls.length > 0 ? (
+                  commentaryBalls.map(ball => (
+
+                    <div
+                      className="commentary-row"
+                      key={ball.id || ball.seq}
+                    >
+
+                      <strong>
+                        {ball.over_number}.{ball.ball_number}
+                      </strong>
+
+                      <span
+                        className={`run-tag ${
+                          ball.wicket ? "wicket-tag" : ""
+                        }`}
+                      >
+                        {ball.wicket
+                          ? "WICKET"
+                          : displayBall(ball)}
+                      </span>
+
+                      <PlayerAvatar name={ball.batsman} />
+
+                      <b>{ball.batsman || "Batter"}</b>
+
+                      <p>
+                        {ball.commentary || ball.text || "Ball completed."}
+                      </p>
+
+                      <span className="reaction">🔥</span>
+
+                    </div>
+
+                  ))
+                ) : (
+                  <p className="empty-message">
+                    Waiting for live commentary...
+                  </p>
+                )}
+
+              </div>
+
+            ) : (
+
+              <div
+                className="scorecard-content"
+                id="scorecard"
+              >
+
+                <h3>INDIA 🇮🇳 VS AUSTRALIA 🇦🇺</h3>
+
+                <h1>{score}</h1>
+
+                <p>Overs: {overs}</p>
+
+                <div className="scorecard-table">
+
+                  <div className="scorecard-heading">
+                    <span>BATTER</span>
+                    <span>RUNS</span>
+                    <span>BALLS</span>
+                    <span>4s</span>
+                    <span>6s</span>
+                    <span>SR</span>
+                  </div>
+
+                  {scorecard.length > 0 ? (
+                    scorecard.map((player, index) => (
+                      <div
+                        className="scorecard-player"
+                        key={player.batsman || index}
+                      >
+                        <span>{player.batsman}</span>
+                        <b>{player.runs}</b>
+                        <span>{player.balls}</span>
+                        <span>{player.fours}</span>
+                        <span>{player.sixes}</span>
+                        <span>{player.strikeRate}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <p>No scorecard data available.</p>
+                  )}
+
+                </div>
+              </div>
+            )}
+
+          </section>
+
+        </section>
+
+        {/* SIDEBAR */}
+        <aside className="sidebar">
+
+          {/* LATEST UPDATE */}
+          <section className="side-card latest">
+
+            <div className="side-heading">
+              <h3>LATEST UPDATE</h3>
+
+              <span className="yellow-badge">
+                ● LIVE
+              </span>
+            </div>
+
+            <div className="latest-player">
+
+              <PlayerAvatar
+                name={latestBall?.batsman}
+                className="player-photo"
+              />
+
+              <div>
+                <small>LATEST BATTER</small>
+
+                <h3>
+                  {latestBall?.batsman || "Waiting..."}
+                </h3>
+
+                <p>
+                  Over {latestBall
+                    ? `${latestBall.over_number}.${latestBall.ball_number}`
+                    : overs}
+                </p>
+              </div>
+
+            </div>
+
+            <div className="latest-comment">
+              {latestBall?.commentary ||
+                "Waiting for live commentary..."}
+            </div>
+
+          </section>
+
+          {/* EXTRAS */}
+          <section className="side-card extras">
+
+            <h3>
+              <BarChart3 />
+              INNINGS EXTRAS
+            </h3>
+
+            {[
+              ["Byes", summary?.byes],
+              ["Leg Byes", summary?.legByes],
+              ["Wides", summary?.wides],
+              ["No Balls", summary?.noBalls]
+            ].map(([label, value]) => (
+              <div className="extra-row" key={label}>
+                <span>{label}</span>
+                <b>{value ?? 0}</b>
+              </div>
+            ))}
+
+            <hr />
+
+            <div className="extra-row">
+              <span>Total Extras</span>
+              <b className="cyan">
+                {summary?.extras ?? 0}
+              </b>
+            </div>
+
+            <div className="extra-row">
+              <span>Wickets</span>
+              <b className="red-text">
+                {summary?.wickets ?? 0}
+              </b>
+            </div>
+
+          </section>
+
+          {/* FAN ZONE */}
+          <section
+            className="side-card fan-zone"
+            id="fan-zone"
+          >
+
+            <div className="side-heading">
+              <h3>FAN ZONE</h3>
+
+              <span className="chat-badge">
+                CHAT
+              </span>
+            </div>
+
+            <div className="chat-messages">
+
+              {chat.slice(-5).map((item, index) => (
+                <div
+                  className="chat-message"
+                  key={item.id || index}
+                >
+
+                  <div className="chat-avatar">
+                    {(item.name || "F")[0].toUpperCase()}
+                  </div>
+
+                  <div>
+                    <b>{item.name || "Fan"}</b>
+                    <p>{item.text}</p>
+                  </div>
+
+                </div>
+              ))}
+
+              {chat.length === 0 && (
+                <p className="empty-message">
+                  No messages yet. Be the first to chat!
+                </p>
+              )}
+
+            </div>
+
+            <form
+              className="chat-form"
+              onSubmit={sendMessage}
+            >
+
+              <input
+                value={message}
+                onChange={e => setMessage(e.target.value)}
+                placeholder="Share your reaction..."
+              />
+
+              <button type="submit">
+                <Send />
+              </button>
+
+            </form>
+
+          </section>
+
+        </aside>
+
+      </main>
+
+      {/* LOGIN POPUP */}
+      {showLogin && (
+
+        <div
+          className="modal-overlay"
+          onClick={() => setShowLogin(false)}
+        >
+
+          <div
+            className="auth-modal"
+            onClick={e => e.stopPropagation()}
+          >
+
+            <button
+              className="modal-close"
+              onClick={() => setShowLogin(false)}
+            >
+              ×
+            </button>
+
+            <div className="logo modal-logo">
+              KRIK<span>BUZZ</span> 🏏
+            </div>
+
+            <h2>
+              {loginMode === "login"
+                ? "Welcome Back!"
+                : "Create Account"}
+            </h2>
+
+            <p>
+              Join the Krikbuzz live cricket community.
+            </p>
+
+            <div className="auth-tabs">
+
+              <button
+                type="button"
+                className={
+                  loginMode === "login" ? "selected" : ""
+                }
+                onClick={() => setLoginMode("login")}
+              >
+                LOGIN
+              </button>
+
+              <button
+                type="button"
+                className={
+                  loginMode === "signup" ? "selected" : ""
+                }
+                onClick={() => setLoginMode("signup")}
+              >
+                SIGN UP
+              </button>
+
+            </div>
+
+            <form onSubmit={handleAuth}>
+
+              {loginMode === "signup" && (
+                <input
+                  required
+                  placeholder="Your name"
+                  value={auth.name}
+                  onChange={e =>
+                    setAuth({
+                      ...auth,
+                      name: e.target.value
+                    })
+                  }
+                />
+              )}
+
+              <input
+                required
+                type="email"
+                placeholder="Email address"
+                value={auth.email}
+                onChange={e =>
+                  setAuth({
+                    ...auth,
+                    email: e.target.value
+                  })
+                }
+              />
+
+              <input
+                required
+                type="password"
+                minLength={8}
+                placeholder="Password (8 characters minimum)"
+                value={auth.password}
+                onChange={e =>
+                  setAuth({
+                    ...auth,
+                    password: e.target.value
+                  })
+                }
+              />
+
+              <button
+                className="auth-submit"
+                disabled={loading}
+                type="submit"
+              >
+                {loading
+                  ? "PLEASE WAIT..."
+                  : loginMode === "login"
+                    ? "LOGIN"
+                    : "CREATE ACCOUNT"}
+              </button>
+
+            </form>
+
+          </div>
+
+        </div>
+
+      )}
+
+    </div>
+  );
+}
