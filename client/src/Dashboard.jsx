@@ -1,3 +1,4 @@
+
 import React, {
   useEffect,
   useState,
@@ -49,7 +50,6 @@ function PlayerAvatar({ name, className = "player-avatar" }) {
 }
 
 export default function Dashboard({ initialShowLogin = false }) {
-
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
   const [scorecard, setScorecard] = useState([]);
@@ -81,7 +81,7 @@ export default function Dashboard({ initialShowLogin = false }) {
 
   const token = localStorage.getItem("krikbuzz_token");
 
-  // OPEN LOGIN WHEN REQUESTED FROM WELCOME
+  // OPEN LOGIN
   useEffect(() => {
     if (initialShowLogin) {
       setShowLogin(true);
@@ -99,12 +99,13 @@ export default function Dashboard({ initialShowLogin = false }) {
 
       if (matchesRes.ok) {
         const data = await matchesRes.json();
+
         const list = Array.isArray(data)
           ? data
           : data.matches || [];
 
         latestMatch = list.find(
-          item => item.id === MATCH_ID
+          item => String(item.id) === MATCH_ID
         );
 
         if (latestMatch) {
@@ -176,10 +177,80 @@ export default function Dashboard({ initialShowLogin = false }) {
     }
   }, []);
 
-  // AUTO REFRESH
+  // INITIAL LOAD
   useEffect(() => {
     loadData();
+  }, [loadData]);
 
+  // WEBSOCKET LIVE CONNECTION
+  useEffect(() => {
+    let socket = null;
+    let reconnectTimer = null;
+    let isMounted = true;
+
+    const connectWebSocket = () => {
+      if (!isMounted) return;
+
+      const wsUrl =
+        API_URL.replace(/^http/, "ws") +
+        `/ws?matchId=${MATCH_ID}`;
+
+      socket = new WebSocket(wsUrl);
+
+      socket.onopen = () => {
+        console.log("Krikbuzz WebSocket Connected");
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+
+          if (data.type === "ball") {
+            console.log("New live ball:", data);
+
+            loadData();
+          }
+        } catch (error) {
+          console.error(
+            "WebSocket message error:",
+            error
+          );
+        }
+      };
+
+      socket.onerror = (error) => {
+        console.error("WebSocket Error:", error);
+      };
+
+      socket.onclose = () => {
+        console.log("WebSocket Disconnected");
+
+        if (isMounted) {
+          reconnectTimer = setTimeout(
+            connectWebSocket,
+            3000
+          );
+        }
+      };
+    };
+
+    connectWebSocket();
+
+    return () => {
+      isMounted = false;
+
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+
+      if (socket) {
+        socket.close();
+      }
+    };
+  }, [loadData]);
+
+  // AUTO REFRESH FALLBACK
+  useEffect(() => {
     const timer = setInterval(loadData, 3000);
 
     return () => clearInterval(timer);
@@ -467,7 +538,7 @@ export default function Dashboard({ initialShowLogin = false }) {
 
           </section>
 
-          {/* LAST BALLS */}
+          {/* LAST 6 BALLS */}
           <section className="last-balls panel">
 
             <div className="panel-heading">
@@ -545,7 +616,6 @@ export default function Dashboard({ initialShowLogin = false }) {
 
             </div>
 
-            {/* COMMENTARY */}
             {activeTab === "commentary" ? (
 
               <div className="commentary-list">
