@@ -56,6 +56,13 @@ export default function Dashboard({ initialShowLogin = false }) {
   const [summary, setSummary] = useState(null);
   const [chat, setChat] = useState([]);
 
+  // PREDICTION + LEADERBOARD
+  const [predictionBucket, setPredictionBucket] = useState("");
+  const [predictionStatus, setPredictionStatus] = useState("");
+  const [predictionLoading, setPredictionLoading] = useState(false);
+  const [predictionSubmitted, setPredictionSubmitted] = useState(false);
+  const [leaderboard, setLeaderboard] = useState([]);
+
   const [message, setMessage] = useState("");
   const [activeTab, setActiveTab] = useState("commentary");
 
@@ -247,6 +254,98 @@ export default function Dashboard({ initialShowLogin = false }) {
 
     return () => clearInterval(timer);
   }, [loadData]);
+
+  // PREDICTION + LEADERBOARD
+  const legalBalls = Number(match?.legalBalls ?? 0);
+  const currentOver = Math.floor(legalBalls / 6);
+  const nextOver = currentOver + 1;
+  const predictionOpen =
+    Boolean(match) &&
+    legalBalls % 6 === 0 &&
+    legalBalls < 120 &&
+    Number(match?.wickets ?? summary?.wickets ?? 0) < 10;
+
+  const loadLeaderboard = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `${API_URL}/api/matches/${MATCH_ID}/leaderboard`
+      );
+      if (!res.ok) return;
+
+      const data = await res.json();
+      setLeaderboard(
+        Array.isArray(data)
+          ? data
+          : data.leaderboard || data.rows || []
+      );
+    } catch (error) {
+      console.error("Leaderboard error:", error.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLeaderboard();
+    const timer = setInterval(loadLeaderboard, 30000);
+    return () => clearInterval(timer);
+  }, [loadLeaderboard]);
+
+  useEffect(() => {
+    setPredictionSubmitted(false);
+    setPredictionBucket("");
+    setPredictionStatus("");
+  }, [nextOver, match?.innings]);
+
+  const submitPrediction = async () => {
+    if (!token) {
+      setShowLogin(true);
+      return;
+    }
+
+    if (!predictionBucket) {
+      setPredictionStatus("आधी एक पर्याय निवडा.");
+      return;
+    }
+
+    if (!predictionOpen) {
+      setPredictionStatus("Prediction window सध्या बंद आहे.");
+      return;
+    }
+
+    setPredictionLoading(true);
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/matches/${MATCH_ID}/predictions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            innings: Number(match?.innings || 1),
+            over: nextOver,
+            bucket: predictionBucket
+          })
+        }
+      );
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Prediction submit failed");
+      }
+
+      setPredictionSubmitted(true);
+      setPredictionStatus("Prediction successfully submitted!");
+      setPredictionBucket("");
+      loadLeaderboard();
+    } catch (error) {
+      setPredictionStatus(error.message);
+    } finally {
+      setPredictionLoading(false);
+    }
+  };
 
   // SCORE
   const score = match?.score || "0/0";
@@ -785,6 +884,79 @@ export default function Dashboard({ initialShowLogin = false }) {
               </b>
             </div>
 
+          </section>
+
+          {/* MATCH PREDICTION + LEADERBOARD */}
+          <section className="side-card prediction-card" id="prediction">
+            <div className="side-heading">
+              <h3>🏏 MATCH PREDICTION</h3>
+              <span className="yellow-badge">PLAY</span>
+            </div>
+
+            <p className="prediction-question">
+              How many runs will India score in Over {nextOver}?
+            </p>
+
+            <div className="prediction-options">
+              {["0-5", "6-10", "11+"].map(option => (
+                <button
+                  type="button"
+                  key={option}
+                  className={`prediction-option ${
+                    predictionBucket === option ? "selected" : ""
+                  }`}
+                  disabled={!predictionOpen || predictionSubmitted || predictionLoading}
+                  onClick={() => setPredictionBucket(option)}
+                >
+                  {option}
+                  <small>RUNS</small>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="prediction-submit"
+              onClick={submitPrediction}
+              disabled={predictionLoading || predictionSubmitted || (!predictionOpen && Boolean(token))}
+            >
+              {predictionLoading
+                ? "SUBMITTING..."
+                : predictionSubmitted
+                  ? "PREDICTION SUBMITTED"
+                  : !token
+                    ? "LOGIN TO PREDICT"
+                    : predictionOpen
+                      ? "SUBMIT PREDICTION"
+                      : "WAIT FOR NEXT OVER"}
+            </button>
+
+            {predictionStatus && (
+              <p className="prediction-status">{predictionStatus}</p>
+            )}
+
+            <p className="prediction-info">
+              Exact answer = 10 points • Nearby answer = 3 points.
+              <br />
+              Prediction is accepted only before the next over starts.
+            </p>
+
+            <hr />
+
+            <h3 className="leaderboard-title">🏆 TOP FANS LEADERBOARD</h3>
+
+            {leaderboard.length > 0 ? (
+              leaderboard.slice(0, 5).map((fan, index) => (
+                <div className="leaderboard-row" key={fan.id || fan.userId || index}>
+                  <span>
+                    {index + 1}. {fan.name || fan.username || "Fan"}
+                  </span>
+                  <strong>{Number(fan.points || 0)} pts</strong>
+                </div>
+              ))
+            ) : (
+              <p className="empty-message">No predictions yet. Be the first!</p>
+            )}
           </section>
 
           {/* FAN ZONE */}
