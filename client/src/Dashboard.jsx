@@ -185,6 +185,7 @@ export default function Dashboard({ initialShowLogin = false }) {
   // WEBSOCKET LIVE CONNECTION
   useEffect(() => {
     let socket = null;
+    let refreshTimer = null;
     let reconnectTimer = null;
     let isMounted = true;
 
@@ -201,37 +202,28 @@ export default function Dashboard({ initialShowLogin = false }) {
         console.log("Krikbuzz WebSocket Connected");
       };
 
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
+      
+    socket.onmessage = (event) => {
+  try {
+    const data = JSON.parse(event.data);
 
-          if (data.type === "ball") {
-            console.log("New live ball:", data);
+    if (data.type === "ball") {
+      console.log("New live ball:", data.seq);
 
+      if (!refreshTimer) {
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null;
+
+          if (isMounted) {
             loadData();
           }
-        } catch (error) {
-          console.error(
-            "WebSocket message error:",
-            error
-          );
-        }
-      };
-
-      socket.onerror = (error) => {
-        console.error("WebSocket Error:", error);
-      };
-
-      socket.onclose = () => {
-        console.log("WebSocket Disconnected");
-
-        if (isMounted) {
-          reconnectTimer = setTimeout(
-            connectWebSocket,
-            3000
-          );
-        }
-      };
+        }, 5000);
+      }
+    }
+  } catch (error) {
+    console.error("WebSocket message error:", error);
+  }
+};
     };
 
     connectWebSocket();
@@ -251,7 +243,7 @@ export default function Dashboard({ initialShowLogin = false }) {
 
   // AUTO REFRESH FALLBACK
   useEffect(() => {
-    const timer = setInterval(loadData, 3000);
+    const timer = setInterval(loadData, 15000);
 
     return () => clearInterval(timer);
   }, [loadData]);
