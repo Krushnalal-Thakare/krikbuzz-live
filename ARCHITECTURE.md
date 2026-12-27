@@ -1,69 +1,38 @@
-# Krikbuzz Live – System Architecture
+# Architecture
 
-## 1. Overview
-
-Krikbuzz Live uses a React frontend and an Express backend. SQLite stores application data, while WebSocket provides real-time match updates.
-
-## 2. Architecture
+## Components
 
 ```text
-        USER
-          |
-          v
-    REACT FRONTEND
-          |
-          | HTTP REST API
-          v
-    EXPRESS BACKEND
-       /       \
-      v         v
-   SQLITE    WEBSOCKET
-   DATABASE      |
-                 v
-            LIVE CLIENTS
+React client ── HTTP ──> Express API ──> SQLite
+     │                       │
+     └── WebSocket <── match hub <── simulator
+                             │
+                   asynchronous AI provider
 ```
 
-## 3. Frontend
+The client displays the current match, scorecard, commentary, predictions, leaderboard, chat and match assistant. The server stores deliveries before broadcasting them. The simulator runs every 2.5 seconds and advances to a new innings or match when the previous one ends.
 
-- React components render the welcome page and dashboard.
-- REST API requests retrieve match information.
-- CSS provides responsive layouts.
-- Authentication tokens are used for protected requests.
+## Data model
 
-## 4. Backend
+- Users hold account details and a role.
+- Balls contain match ID, sequence, innings, over, ball, batter, bowler, runs, wicket, legality, extras and commentary.
+- Predictions identify a user, match, innings and over, with a bucket and awarded points.
+- Chats record the match, user, message and time.
 
-- Express handles REST API requests.
-- JWT handles user authentication.
-- bcrypt handles password hashing.
-- WebSocket distributes live ball updates.
-- Match simulation provides demo match data.
+Legal deliveries determine overs. The run rate uses runs divided by legal balls, multiplied by six. Innings numbers continue increasing across demo cycles so predictions remain distinct. Sequence numbers continue across normal cycles.
 
-## 5. Database
+## Replay
 
-SQLite stores application data such as:
+The client reconnects with its last received sequence. The server sends stored balls in ascending sequence order before processing subsequent live events. The client merges by sequence to avoid duplicates. The HTTP ball endpoint also returns all records after the requested sequence. The simulator and hub share one Node.js process.
 
-- Users
-- Match balls
-- Predictions
-- Chat messages
+## AI and grounding
 
-## 6. Real-Time Communication
+The server broadcasts each delivery immediately with a local description. A configured provider can replace that description asynchronously and the hub sends a commentary update. The assistant calculates facts from stored deliveries and asks the model to select fact IDs. Only the server's fact text is returned. Unsupported questions receive a refusal. Chat moderation uses provider classification when configured.
 
-The backend broadcasts match updates through WebSocket. Connected clients can receive live updates without repeatedly refreshing the page.
+At the end of an innings, the server stores three factual highlights. A configured provider can select three from the available recorded facts. Local highlights remain available if inference fails.
 
-## 7. Security
+## Trade-offs and scale
 
-- Password hashing
-- JWT-based authentication
-- Protected API routes
-- Server-side role checks
-- Environment variables for secrets
+SQLite and an in-process hub keep the demo simple. At 100,000 fans, connection memory, outbound bandwidth and synchronous database work become pressure points. Multiple instances require a shared event bus and shared persistence, plus coordination so one simulator produces each ball. Redis pub/sub and a database such as Postgres are possible next steps. Replay must remain available from durable storage even if a pub/sub message is missed.
 
-## 8. Future Improvements
-
-- Complete AI-generated commentary
-- Grounded AI match assistant
-- Improved prediction scoring
-- PWA offline support
-- Push notifications
-- Production deployment
+AI requests add latency and provider cost. Commentary never waits for inference, but provider limits can leave the local description in place. The service worker caches the application shell and public score responses for offline viewing after an online visit.

@@ -1,93 +1,49 @@
-# 🏏 Krikbuzz Live
+# Krikbuzz Live
 
-### Real-Time Cricket Match Centre with AI
+A mobile-friendly cricket match centre with a continuously simulated demo match, live scores, commentary, predictions, fan chat and a match assistant.
 
-Krikbuzz Live is a mobile-friendly cricket match centre designed to bring fans closer to live cricket through real-time scores, ball-by-ball updates, predictions, fan chat and AI-powered match assistance.
+## Run locally
 
-## Features
+Use Node.js 24 and npm.
 
-- Live cricket scoreboard
-- Ball-by-ball match updates
-- User registration and login
-- JWT authentication
-- Real-time WebSocket communication
-- Match predictions and leaderboard
-- Fan chat
-- Ask the Match
-- Responsive user interface
+1. In `server`, install dependencies with `npm ci` and copy `.env.example` to `.env`. Configure the environment values for your installation.
+2. Start the server with `npm start` from `server`.
+3. In another terminal, run `npm ci` and `npm run dev` from `client`. Open the address printed by Vite.
+4. The client defaults to `http://localhost:5000`. Set `VITE_API_URL` in the client environment to use a different server.
 
-## Tech Stack
+The demo starts automatically and produces a delivery every 2.5 seconds. SQLite persists balls, users, predictions and chat in the server directory by default. Set `DB_FILE` to choose another location.
 
-**Frontend**
-- React
-- Vite
-- CSS
-- Lucide React
+## AI features
 
-**Backend**
-- Node.js
-- Express.js
-- WebSocket
-- SQLite
-- JWT Authentication
-- bcrypt
+Set `AI_API_KEY`, `AI_BASE_URL` and `AI_MODEL` in the server environment to use an OpenAI-compatible chat provider. The example uses Groq. Commentary is generated asynchronously from each delivery. The assistant selects from facts calculated on the server. Chat moderation sends the message text to the configured provider. If inference fails, commentary retains its local description, the assistant uses supported local questions, and configured AI moderation temporarily rejects the message.
 
-## Project Structure
+Without a provider, commentary, supported questions and basic chat moderation use local logic. This mode does not satisfy the live LLM requirement. Provider availability and quotas affect AI features.
 
-```text
-krikbuzz-live/
-├── client/
-├── server/
-├── README.md
-└── ARCHITECTURE.md
-```
+## Tests
 
-## Installation
+Run `npm test` in `server` and `npm run build` in `client`. The server tests start a temporary instance, exercise health and match endpoints, check 50 local WebSocket viewers and replay, and test grounded fact selection with a simulated provider. They do not measure internet latency or verify a live provider.
 
-### 1. Clone repository
+## Feature status
 
-```bash
-git clone https://github.com/Krushnalal-Thakare/krikbuzz-live.git
-cd krikbuzz-live
-```
+| Feature | Status |
+| --- | --- |
+| Demo simulator, stored balls, scoreboard and replay | Implemented |
+| Accounts, roles, predictions and leaderboard | Existing project implementation retained |
+| Match chat and moderation | Implemented, AI requires provider |
+| Commentary and Ask the Match | Implemented, AI requires provider |
+| Innings highlights | Three stored highlights, selected by AI when configured |
+| Offline score view and voice input | Added, browser support varies |
+| Redis across instances and push notifications | Not implemented |
+| Live deployment | Not verified |
 
-### 2. Install backend dependencies
+## Test accounts
 
-```bash
-cd server
-npm install
-```
+Create a fan account through the sign-up screen. No shared test login is included in this copy.
 
-### 3. Configure environment
+## AI usage log
 
-Create a `.env` file inside the server directory and configure the required environment variables.
+Codex assisted with the live connection, simulator, AI integration, offline shell, voice input, tests and documentation. Live provider output has not been verified with a real key.
 
-Never commit API keys or secrets.
+## Deployment notes
 
-### 4. Start backend
-
-```bash
-node index.js
-```
-
-### 5. Start frontend
-
-Open another terminal:
-
-```bash
-cd client
-npm install
-npm run dev
-```
-
-## Demo Match
-
-India vs Australia
-
-## Developer
-
-GitHub: https://github.com/Krushnalal-Thakare
-
----
-
-**Note:** This project is under development. Some features may be improved as development continues.
+Build the client with `npm run build` and host the resulting `client/dist` directory. Set `VITE_API_URL` to the deployed API address at build time. Run the server with persistent storage for its SQLite file and a configured AI provider. An ephemeral filesystem will lose data on redeploy. Check the deployed site in a private browser window before submitting its link.

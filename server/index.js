@@ -9,17 +9,18 @@ const http = require("http");
 const WebSocket = require("ws");
 
 dotenv.config();
+const matchAI = require("./match-ai");
 
 const app = express();
 const server = http.createServer(app);
 
 const PORT = Number(process.env.PORT || 5000);
 const JWT_SECRET = process.env.JWT_SECRET;
+const MAX_OVERS = 20;
+const MAX_BALLS = MAX_OVERS * 6;
 
 if (!JWT_SECRET || JWT_SECRET.length < 24) {
-  throw new Error(
-    "Set JWT_SECRET in server/.env (at least 24 characters)."
-  );
+  throw new Error("Set JWT_SECRET in server/.env (at least 24 characters).");
 }
 
 app.use(cors());
@@ -85,34 +86,33 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE TABLE IF NOT EXISTS schema_migrations (
   id TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS innings_summaries (
+  match_id TEXT NOT NULL,
+  innings INTEGER NOT NULL,
+  highlights TEXT NOT NULL,
+  PRIMARY KEY (match_id, innings)
+);
 `);
 
-// ONE-TIME MIGRATION:
-// Previous version stored over numbers starting from zero.
+// ONE-TIME OVER NUMBER MIGRATION
 const migrationId = "over_numbers_start_at_one_v1";
 
-const migrationExists = db.prepare(
+if (!db.prepare(
   "SELECT id FROM schema_migrations WHERE id = ?"
-).get(migrationId);
-
-if (!migrationExists) {
-  const migrate = db.transaction(() => {
+).get(migrationId)) {
+  db.transaction(() => {
     db.prepare(`
-      UPDATE balls
-      SET over_number = over_number + 1
+      UPDATE balls SET over_number = over_number + 1
     `).run();
 
     db.prepare(`
-      UPDATE predictions
-      SET over_number = over_number + 1
+      UPDATE predictions SET over_number = over_number + 1
     `).run();
 
     db.prepare(`
       INSERT INTO schema_migrations(id) VALUES(?)
     `).run(migrationId);
-  });
-
-  migrate();
+  })();
 }
 
 // MATCH DATA
@@ -124,6 +124,7 @@ const matches = [{
   venue: "Wankhede Stadium, Mumbai",
   target: 220,
   innings: 1,
+  completed: false,
   batsmen: [
     "Virat Kohli",
     "Suryakumar Yadav",
@@ -145,7 +146,7 @@ const sim = {
   bowler: 0,
   innings: 1,
   lastOver: -1,
-  running: false
+  running: true
 };
 
 const getMatch = id =>
@@ -154,8 +155,7 @@ const getMatch = id =>
 const lastSeq = id =>
   db.prepare(`
     SELECT COALESCE(MAX(seq), 0) AS seq
-    FROM balls
-    WHERE match_id = ?
+    FROM balls WHERE match_id = ?
   `).get(id).seq;
 
 // MATCH STATISTICS
@@ -164,37 +164,12 @@ function stats(id, innings) {
     SELECT
       COALESCE(SUM(runs), 0) AS runs,
       COALESCE(SUM(wicket), 0) AS wickets,
-
-      COALESCE(
-        SUM(CASE WHEN legal = 1 THEN 1 ELSE 0 END),
-        0
-      ) AS legalBalls,
-
-      COALESCE(
-        SUM(CASE WHEN extra_type != 'none' THEN runs ELSE 0 END),
-        0
-      ) AS extras,
-
-      COALESCE(
-        SUM(CASE WHEN extra_type = 'wide' THEN runs ELSE 0 END),
-        0
-      ) AS wides,
-
-      COALESCE(
-        SUM(CASE WHEN extra_type = 'noball' THEN runs ELSE 0 END),
-        0
-      ) AS noBalls,
-
-      COALESCE(
-        SUM(CASE WHEN extra_type = 'bye' THEN runs ELSE 0 END),
-        0
-      ) AS byes,
-
-      COALESCE(
-        SUM(CASE WHEN extra_type = 'legbye' THEN runs ELSE 0 END),
-        0
-      ) AS legByes
-
+      COALESCE(SUM(CASE WHEN legal = 1 THEN 1 ELSE 0 END), 0) AS legalBalls,
+      COALESCE(SUM(CASE WHEN extra_type != 'none' THEN runs ELSE 0 END), 0) AS extras,
+      COALESCE(SUM(CASE WHEN extra_type = 'wide' THEN runs ELSE 0 END), 0) AS wides,
+      COALESCE(SUM(CASE WHEN extra_type = 'noball' THEN runs ELSE 0 END), 0) AS noBalls,
+      COALESCE(SUM(CASE WHEN extra_type = 'bye' THEN runs ELSE 0 END), 0) AS byes,
+      COALESCE(SUM(CASE WHEN extra_type = 'legbye' THEN runs ELSE 0 END), 0) AS legByes
     FROM balls
     WHERE match_id = ?
     AND (? IS NULL OR innings = ?)
@@ -213,39 +188,37 @@ function stats(id, innings) {
   };
 }
 
-
 function commentaryFor(b) {
   if (b.wicket) {
-    return `WICKET! ${b.bowler} gets ${b.batsman}! What a moment!`;
+    return `WICKET! ${b.bowler} gets ${b.batsman}!`;
   }
 
   if (b.extra_type === "wide") {
-    return `Wide from ${b.bowler}! An extra run for ${b.batsman}'s team.`;
+    return `Wide from ${b.bowler}!`;
   }
 
   if (b.extra_type === "noball") {
-    return `No ball by ${b.bowler}! Extra run awarded.`;
+    return `No ball by ${b.bowler}!`;
   }
 
   if (b.runs === 6) {
-    return `SIX! ${b.batsman} launches ${b.bowler}'s delivery over the boundary!`;
+    return `SIX! ${b.batsman} launches it over the boundary!`;
   }
 
   if (b.runs === 4) {
-    return `FOUR! Beautiful shot by ${b.batsman} against ${b.bowler}!`;
+    return `FOUR! Beautiful shot by ${b.batsman}!`;
   }
 
   if (b.runs === 0) {
-    return `Dot ball! ${b.bowler} keeps ${b.batsman} quiet.`;
+    return `Dot ball! ${b.bowler} keeps the batter quiet.`;
   }
 
-  return `${b.batsman} takes ${b.runs} run${b.runs === 1 ? "" : "s"} off ${b.bowler}.`;
+  return `${b.batsman} takes ${b.runs} run(s).`;
 }
 
 // WEBSOCKET BROADCAST
 function broadcast(matchId, payload) {
   const group = sockets.get(matchId);
-
   if (!group) return;
 
   const data = JSON.stringify(payload);
@@ -280,34 +253,14 @@ function saveBall(matchId, data) {
 
   const result = db.prepare(`
     INSERT INTO balls (
-      match_id,
-      seq,
-      innings,
-      over_number,
-      ball_number,
-      batsman,
-      bowler,
-      runs,
-      wicket,
-      legal,
-      extra_type,
-      text,
-      commentary
+      match_id, seq, innings, over_number, ball_number,
+      batsman, bowler, runs, wicket, legal,
+      extra_type, text, commentary
     )
     VALUES (
-      @match_id,
-      @seq,
-      @innings,
-      @over_number,
-      @ball_number,
-      @batsman,
-      @bowler,
-      @runs,
-      @wicket,
-      @legal,
-      @extra_type,
-      @text,
-      @commentary
+      @match_id, @seq, @innings, @over_number, @ball_number,
+      @batsman, @bowler, @runs, @wicket, @legal,
+      @extra_type, @text, @commentary
     )
   `).run(b);
 
@@ -322,6 +275,18 @@ function saveBall(matchId, data) {
     ball: saved,
     stats: stats(matchId, data.innings)
   });
+
+  // Publish immediately. AI commentary can arrive later without delaying a ball.
+  if (matchAI.configured) {
+    matchAI.commentary(saved).then(line => {
+      const updated = db.prepare(
+        "UPDATE balls SET commentary = ? WHERE match_id = ? AND seq = ? AND id = ?"
+      ).run(line, matchId, saved.seq, saved.id);
+      if (updated.changes) broadcast(matchId, {
+        type: "commentary", seq: saved.seq, commentary: line
+      });
+    }).catch(() => { /* Keep the event-based commentary if inference fails. */ });
+  }
 
   return saved;
 }
@@ -347,14 +312,12 @@ function auth(req, res, next) {
   }
 }
 
-// ADMIN ROLE
 function admin(req, res, next) {
   if (req.user?.role !== "admin") {
     return res.status(403).json({
       error: "Admin access required"
     });
   }
-
   next();
 }
 
@@ -370,9 +333,7 @@ app.get("/api/health", (_req, res) => {
 app.post("/api/auth/signup", async (req, res) => {
   try {
     const name = String(req.body.name || "").trim();
-    const email = String(req.body.email || "")
-      .trim()
-      .toLowerCase();
+    const email = String(req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
 
     if (
@@ -382,7 +343,7 @@ app.post("/api/auth/signup", async (req, res) => {
       password.length < 8
     ) {
       return res.status(400).json({
-        error: "Enter a valid name, email and password (8+ characters)."
+        error: "Enter valid name, email and password (8+ characters)."
       });
     }
 
@@ -414,9 +375,7 @@ app.post("/api/auth/signup", async (req, res) => {
     const duplicate = e.code === "SQLITE_CONSTRAINT_UNIQUE";
 
     res.status(duplicate ? 409 : 500).json({
-      error: duplicate
-        ? "Email already registered"
-        : "Signup failed"
+      error: duplicate ? "Email already registered" : "Signup failed"
     });
   }
 });
@@ -424,10 +383,7 @@ app.post("/api/auth/signup", async (req, res) => {
 // LOGIN
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const email = String(req.body.email || "")
-      .trim()
-      .toLowerCase();
-
+    const email = String(req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
 
     const row = db.prepare(
@@ -452,9 +408,7 @@ app.post("/api/auth/login", async (req, res) => {
       user
     });
   } catch {
-    res.status(500).json({
-      error: "Login failed"
-    });
+    res.status(500).json({ error: "Login failed" });
   }
 });
 
@@ -467,74 +421,47 @@ app.get("/api/matches", (_req, res) => {
       ...m,
       ...s,
       latestSeq: lastSeq(m.id),
-      ballsRemaining: Math.max(0, 120 - s.legalBalls),
-      runsNeeded: Math.max(0, m.target - s.runs)
+      ballsRemaining: Math.max(0, MAX_BALLS - s.legalBalls),
+      runsNeeded: Math.max(0, m.target - s.runs),
+      completed: m.completed,
+      maxOvers: MAX_OVERS
     };
   }));
 });
 
-// BALL HISTORY - LATEST 500 BALLS
+// BALL HISTORY
 app.get("/api/matches/:id/balls", (req, res) => {
   if (!getMatch(req.params.id)) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
-  const since = Math.max(
-    0,
-    Number(req.query.since) || 0
-  );
+  const since = Math.max(0, Number(req.query.since) || 0);
 
   const balls = db.prepare(`
-    SELECT *
-    FROM (
-      SELECT *
-      FROM balls
-      WHERE match_id = ?
-      AND seq > ?
-      ORDER BY seq DESC
-      LIMIT 500
-    )
-    ORDER BY seq ASC
+    SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC
   `).all(req.params.id, since);
 
   res.json({ balls });
 });
+
 // SCORECARD
 app.get("/api/matches/:id/scorecard", (req, res) => {
   const m = getMatch(req.params.id);
 
   if (!m) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
   const rows = db.prepare(`
     SELECT
       batsman,
       SUM(runs) AS runs,
-
-      SUM(
-        CASE WHEN extra_type != 'wide' THEN 1 ELSE 0 END
-      ) AS balls,
-
-      SUM(
-        CASE WHEN runs = 4 AND extra_type = 'none'
-        THEN 1 ELSE 0 END
-      ) AS fours,
-
-      SUM(
-        CASE WHEN runs = 6 AND extra_type = 'none'
-        THEN 1 ELSE 0 END
-      ) AS sixes,
-
+      SUM(CASE WHEN extra_type != 'wide' THEN 1 ELSE 0 END) AS balls,
+      SUM(CASE WHEN runs = 4 AND extra_type = 'none' THEN 1 ELSE 0 END) AS fours,
+      SUM(CASE WHEN runs = 6 AND extra_type = 'none' THEN 1 ELSE 0 END) AS sixes,
       SUM(wicket) AS dismissals
-
     FROM balls
-    WHERE match_id = ?
-    AND innings = ?
+    WHERE match_id = ? AND innings = ?
     GROUP BY batsman
     ORDER BY MIN(seq)
   `).all(req.params.id, m.innings);
@@ -553,12 +480,14 @@ app.get("/api/matches/:id/innings-summary", (req, res) => {
   const m = getMatch(req.params.id);
 
   if (!m) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
   const s = stats(m.id, m.innings);
+  const last = db.prepare(`
+    SELECT innings, highlights FROM innings_summaries
+    WHERE match_id = ? ORDER BY innings DESC LIMIT 1
+  `).get(m.id);
 
   res.json({
     byes: s.byes,
@@ -567,67 +496,63 @@ app.get("/api/matches/:id/innings-summary", (req, res) => {
     noBalls: s.noBalls,
     extras: s.extras,
     total: s.runs,
-    wickets: s.wickets
+    wickets: s.wickets,
+    lastInnings: last ? { innings: last.innings, highlights: JSON.parse(last.highlights) } : null
   });
 });
 
-// MANUAL BALL API (ADMIN)
-app.post(
-  "/api/matches/:id/balls",
-  auth,
-  admin,
-  (req, res) => {
-    const m = getMatch(req.params.id);
+// MANUAL BALL API
+app.post("/api/matches/:id/balls", auth, admin, (req, res) => {
+  const m = getMatch(req.params.id);
 
-    if (!m) {
-      return res.status(404).json({
-        error: "Match not found"
-      });
-    }
-
-    const {
-      batsman,
-      bowler,
-      runs,
-      text,
-      wicket,
-      legal = true,
-      extraType = "none"
-    } = req.body;
-
-    if (
-      !batsman ||
-      !Number.isInteger(Number(runs)) ||
-      Number(runs) < 0 ||
-      Number(runs) > 7 ||
-      !text
-    ) {
-      return res.status(400).json({
-        error: "Invalid ball data"
-      });
-    }
-
-    const s = stats(m.id, m.innings);
-
-    const over = Math.floor(s.legalBalls / 6) + 1;
-    const ball = (s.legalBalls % 6) + 1;
-
-    const saved = saveBall(m.id, {
-      innings: m.innings,
-      overNumber: over,
-      ballNumber: ball,
-      batsman,
-      bowler: bowler || "Unknown",
-      runs: Number(runs),
-      wicket,
-      legal: !!legal,
-      text,
-      extraType
-    });
-
-    res.status(201).json(saved);
+  if (!m || m.completed) {
+    return res.status(404).json({ error: "Active match not found" });
   }
-);
+
+  const {
+    batsman,
+    bowler,
+    runs,
+    text,
+    wicket,
+    legal = true,
+    extraType = "none"
+  } = req.body;
+
+  if (
+    !batsman ||
+    !Number.isInteger(Number(runs)) ||
+    Number(runs) < 0 ||
+    Number(runs) > 7 ||
+    !text
+  ) {
+    return res.status(400).json({ error: "Invalid ball data" });
+  }
+
+  const s = stats(m.id, m.innings);
+
+  if (s.legalBalls >= MAX_BALLS || s.wickets >= 10) {
+    return res.status(409).json({ error: "Innings completed" });
+  }
+
+  const over = Math.floor(s.legalBalls / 6) + 1;
+  const ball = (s.legalBalls % 6) + 1;
+
+  const saved = saveBall(m.id, {
+    innings: m.innings,
+    overNumber: over,
+    ballNumber: ball,
+    batsman,
+    bowler: bowler || "Unknown",
+    runs: Number(runs),
+    wicket,
+    legal: !!legal,
+    text,
+    extraType
+  });
+
+  res.status(201).json(saved);
+});
 
 // PREDICTION SCORING
 function scoreOver(matchId, innings, over) {
@@ -645,7 +570,6 @@ function scoreOver(matchId, innings, over) {
     "11+";
 
   const order = ["0-5", "6-10", "11+"];
-  const actualIndex = order.indexOf(actual);
 
   const rows = db.prepare(`
     SELECT id, bucket
@@ -662,9 +586,10 @@ function scoreOver(matchId, innings, over) {
     WHERE id = ?
   `);
 
-  const transaction = db.transaction(() => {
+  db.transaction(() => {
     for (const p of rows) {
       const predictionIndex = order.indexOf(p.bucket);
+      const actualIndex = order.indexOf(actual);
 
       const points =
         predictionIndex === actualIndex
@@ -675,26 +600,20 @@ function scoreOver(matchId, innings, over) {
 
       update.run(points, p.id);
     }
-  });
-
-  transaction();
+  })();
 }
 
 // CREATE PREDICTION
 app.post("/api/matches/:id/predictions", auth, (req, res) => {
   const m = getMatch(req.params.id);
 
-  if (!m) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+  if (!m || m.completed) {
+    return res.status(404).json({ error: "Match not active" });
   }
 
   const { innings, over, bucket } = req.body;
-
   const valid = ["0-5", "6-10", "11+"];
   const s = stats(m.id, m.innings);
-
   const currentOver = Math.floor(s.legalBalls / 6);
 
   if (
@@ -702,16 +621,14 @@ app.post("/api/matches/:id/predictions", auth, (req, res) => {
     !Number.isInteger(over) ||
     !valid.includes(bucket)
   ) {
-    return res.status(400).json({
-      error: "Invalid prediction"
-    });
+    return res.status(400).json({ error: "Invalid prediction" });
   }
 
   if (
     innings !== m.innings ||
-    over !== currentOver + 1 ||
-    s.legalBalls % 6 !== 0 ||
-    s.legalBalls >= 120 ||
+    over !== currentOver + 1 + (s.legalBalls % 6 ? 1 : 0) ||
+    over > MAX_OVERS ||
+    s.legalBalls >= MAX_BALLS ||
     s.wickets >= 10
   ) {
     return res.status(409).json({
@@ -722,20 +639,10 @@ app.post("/api/matches/:id/predictions", auth, (req, res) => {
   try {
     const r = db.prepare(`
       INSERT INTO predictions(
-        user_id,
-        match_id,
-        innings,
-        over_number,
-        bucket
+        user_id, match_id, innings, over_number, bucket
       )
       VALUES(?, ?, ?, ?, ?)
-    `).run(
-      req.user.id,
-      m.id,
-      innings,
-      over,
-      bucket
-    );
+    `).run(req.user.id, m.id, innings, over, bucket);
 
     res.status(201).json({
       id: Number(r.lastInsertRowid),
@@ -751,9 +658,7 @@ app.post("/api/matches/:id/predictions", auth, (req, res) => {
 // LEADERBOARD
 app.get("/api/matches/:id/leaderboard", (req, res) => {
   if (!getMatch(req.params.id)) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
   const rows = db.prepare(`
@@ -762,12 +667,9 @@ app.get("/api/matches/:id/leaderboard", (req, res) => {
       u.name,
       COALESCE(SUM(p.points), 0) AS points,
       COUNT(p.id) AS predictions
-
     FROM predictions p
     JOIN users u ON u.id = p.user_id
-
     WHERE p.match_id = ?
-
     GROUP BY u.id
     ORDER BY points DESC, u.name
     LIMIT 50
@@ -777,7 +679,6 @@ app.get("/api/matches/:id/leaderboard", (req, res) => {
 });
 
 // BASIC MODERATION
-// NOTE: This is keyword-based, not AI moderation.
 function moderate(text) {
   const blocked = [
     "kill yourself",
@@ -793,17 +694,11 @@ function moderate(text) {
 // GET CHAT
 app.get("/api/matches/:id/chat", (req, res) => {
   if (!getMatch(req.params.id)) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
   const messages = db.prepare(`
-    SELECT
-      id,
-      name,
-      text,
-      created_at AS createdAt
+    SELECT id, name, text, created_at AS createdAt
     FROM chats
     WHERE match_id = ?
     ORDER BY id DESC
@@ -814,13 +709,11 @@ app.get("/api/matches/:id/chat", (req, res) => {
 });
 
 // SEND CHAT
-app.post("/api/matches/:id/chat", auth, (req, res) => {
+app.post("/api/matches/:id/chat", auth, async (req, res) => {
   const m = getMatch(req.params.id);
 
   if (!m) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
   const text = String(req.body.text || "").trim();
@@ -851,19 +744,24 @@ app.post("/api/matches/:id/chat", auth, (req, res) => {
   previous.push(now);
   chatRate.set(req.user.id, previous);
 
-  const user = db.prepare(`
-    SELECT name FROM users WHERE id = ?
-  `).get(req.user.id);
+  if (matchAI.configured) {
+    try {
+      if (await matchAI.isAbuse(text)) {
+        return res.status(422).json({ error: "Message blocked by moderation" });
+      }
+    } catch {
+      return res.status(503).json({ error: "Moderation is temporarily unavailable" });
+    }
+  }
+
+  const user = db.prepare(
+    "SELECT name FROM users WHERE id = ?"
+  ).get(req.user.id);
 
   const result = db.prepare(`
     INSERT INTO chats(user_id, match_id, name, text)
     VALUES(?, ?, ?, ?)
-  `).run(
-    req.user.id,
-    m.id,
-    user.name,
-    text
-  );
+  `).run(req.user.id, m.id, user.name, text);
 
   const message = {
     id: Number(result.lastInsertRowid),
@@ -881,66 +779,70 @@ app.post("/api/matches/:id/chat", auth, (req, res) => {
 });
 
 // ASK THE MATCH
-// Answers only from stored match data.
-app.post("/api/matches/:id/ask", (req, res) => {
+app.post("/api/matches/:id/ask", async (req, res) => {
   const m = getMatch(req.params.id);
 
   if (!m) {
-    return res.status(404).json({
-      error: "Match not found"
-    });
+    return res.status(404).json({ error: "Match not found" });
   }
 
-  const q = String(req.body.question || "")
-    .toLowerCase()
-    .trim();
+  const q = String(req.body.question || "").toLowerCase().trim();
 
   if (!q) {
-    return res.status(400).json({
-      error: "Question required"
-    });
+    return res.status(400).json({ error: "Question required" });
   }
 
   const s = stats(m.id, m.innings);
-
+  if (matchAI.configured) {
+    const top = db.prepare(`
+      SELECT batsman, SUM(runs) AS runs FROM balls
+      WHERE match_id = ? AND innings = ? AND extra_type NOT IN ('wide', 'bye', 'legbye')
+      GROUP BY batsman ORDER BY runs DESC, batsman LIMIT 1
+    `).get(m.id, m.innings);
+    const facts = [
+      { id: "score", text: `Current score: ${s.score} in ${s.overs} overs.` },
+      { id: "rate", text: `The current run rate is ${s.runRate}.` },
+      { id: "wickets", text: `${s.wickets} wickets have fallen.` }
+    ];
+    if (top) facts.push({ id: "top", text: `${top.batsman} leads with ${top.runs} runs.` });
+    try {
+      const selected = await matchAI.selectFacts(q, facts);
+      return res.json({
+        answer: selected.join(" ") || "The stored match data cannot answer that question.",
+        source: "stored-match-data"
+      });
+    } catch { /* Use the supported local questions when inference is unavailable. */ }
+  }
   let answer;
 
-  if (
-    q.includes("top scorer") ||
-    q.includes("highest scorer")
-  ) {
+  if (q.includes("top scorer") || q.includes("highest scorer")) {
     const top = db.prepare(`
       SELECT batsman, SUM(runs) AS runs
       FROM balls
-      WHERE match_id = ?
-      AND innings = ?
+      WHERE match_id = ? AND innings = ?
       GROUP BY batsman
       ORDER BY runs DESC
       LIMIT 1
     `).get(m.id, m.innings);
 
     answer = top
-      ? `${top.batsman} leads the scoring with ${top.runs} runs in the stored match data.`
+      ? `${top.batsman} leads with ${top.runs} runs.`
       : "No batting data is available yet.";
 
   } else if (q.includes("run rate")) {
     answer = `The current run rate is ${s.runRate}.`;
 
   } else if (q.includes("wicket")) {
-    answer = `${s.wickets} wickets have fallen in this innings.`;
+    answer = `${s.wickets} wickets have fallen.`;
 
   } else if (q.includes("over")) {
-    answer = `The current score is ${s.score} after ${s.overs} overs.`;
+    answer = `Current score is ${s.score} after ${s.overs} overs.`;
 
-  } else if (
-    q.includes("score") ||
-    q.includes("india")
-  ) {
+  } else if (q.includes("score") || q.includes("india")) {
     answer = `Current score: ${s.score} in ${s.overs} overs.`;
 
   } else {
-    answer =
-      "I can answer questions about the current score, overs, run rate, wickets and top scorer using recorded match data.";
+    answer = "I can answer questions about score, overs, run rate, wickets and top scorer using recorded match data.";
   }
 
   res.json({
@@ -949,32 +851,93 @@ app.post("/api/matches/:id/ask", (req, res) => {
   });
 });
 
-// ADMIN SIMULATOR CONTROL
-app.post(
-  "/api/matches/:id/simulate",
-  auth,
-  admin,
-  (req, res) => {
-    if (!getMatch(req.params.id)) {
-      return res.status(404).json({
-        error: "Match not found"
-      });
-    }
+// RESET T20 MATCH
+app.post("/api/matches/:id/reset", auth, admin, (req, res) => {
+  const m = getMatch(req.params.id);
 
-    sim.running = true;
-
-    res.json({
-      message: "Simulator is running",
-      matchId: req.params.id
+  if (!m) {
+    return res.status(404).json({
+      error: "Match not found"
     });
   }
-);
+
+  try {
+    db.transaction(() => {
+      // Preserve old match data by assigning it to an archive ID.
+      const archiveId = `demo-archive-${Date.now()}`;
+
+      db.prepare(`
+        UPDATE balls SET match_id = ? WHERE match_id = ?
+      `).run(archiveId, m.id);
+
+      db.prepare(`
+        UPDATE predictions SET match_id = ? WHERE match_id = ?
+      `).run(archiveId, m.id);
+
+      db.prepare(`
+        UPDATE chats SET match_id = ? WHERE match_id = ?
+      `).run(archiveId, m.id);
+
+      db.prepare(
+        "UPDATE innings_summaries SET match_id = ? WHERE match_id = ?"
+      ).run(archiveId, m.id);
+    })();
+
+    // Reset in-memory match
+    m.target = 220;
+    m.innings = 1;
+    m.completed = false;
+    m.status = "LIVE";
+
+    sim.batter = 0;
+    sim.bowler = 0;
+    sim.innings = 1;
+    sim.lastOver = -1;
+    sim.running = false;
+
+    broadcast(m.id, {
+      type: "match-reset",
+      innings: 1,
+      target: 220
+    });
+
+    res.json({
+      success: true,
+      message: "New T20 match created",
+      score: "0/0",
+      overs: "0.0",
+      innings: 1,
+      target: 220
+    });
+
+  } catch (error) {
+    console.error("Reset error:", error);
+
+    res.status(500).json({
+      error: "Match reset failed"
+    });
+  }
+});
+
+// ADMIN SIMULATOR CONTROL
+app.post("/api/matches/:id/simulate", auth, admin, (req, res) => {
+  const m = getMatch(req.params.id);
+
+  if (!m || m.completed) {
+    return res.status(404).json({ error: "Match not available" });
+  }
+
+  sim.running = true;
+
+  res.json({
+    message: "Simulator is running",
+    matchId: req.params.id
+  });
+});
 
 // CURRENT USER
 app.get("/api/me", auth, (req, res) => {
-  res.json({
-    user: req.user
-  });
+  res.json({ user: req.user });
 });
 
 // WEBSOCKET SERVER
@@ -995,17 +958,11 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-// WEBSOCKET CONNECTION + REPLAY
 wss.on("connection", (ws, req) => {
   const url = new URL(req.url, "http://localhost");
 
-  const id =
-    url.searchParams.get("matchId") || "demo";
-
-  const since = Math.max(
-    0,
-    Number(url.searchParams.get("since")) || 0
-  );
+  const id = url.searchParams.get("matchId") || "demo";
+  const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
 
   if (!getMatch(id)) {
     ws.close(1008, "Unknown match");
@@ -1017,10 +974,6 @@ wss.on("connection", (ws, req) => {
   }
 
   const group = sockets.get(id);
-
-  // Subscribe first, then replay.
-  // Both operations are synchronous, so a new ball cannot
-  // interrupt this replay loop in the same Node.js event loop.
   group.add(ws);
 
   ws.send(JSON.stringify({
@@ -1032,8 +985,7 @@ wss.on("connection", (ws, req) => {
   const missed = db.prepare(`
     SELECT *
     FROM balls
-    WHERE match_id = ?
-    AND seq > ?
+    WHERE match_id = ? AND seq > ?
     ORDER BY seq ASC
   `).all(id, since);
 
@@ -1056,76 +1008,142 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-// CONTINUOUS DEMO SIMULATOR
+// T20 INNINGS RESET
+function saveInningsHighlights(m) {
+  const s = stats(m.id, m.innings);
+  const boundaries = db.prepare(`
+    SELECT COUNT(*) AS count FROM balls
+    WHERE match_id = ? AND innings = ? AND extra_type = 'none' AND runs IN (4, 6)
+  `).get(m.id, m.innings).count;
+  const top = db.prepare(`
+    SELECT batsman, SUM(runs) AS runs FROM balls
+    WHERE match_id = ? AND innings = ? AND extra_type = 'none'
+    GROUP BY batsman ORDER BY runs DESC, batsman LIMIT 1
+  `).get(m.id, m.innings);
+  const facts = [
+    { id: "score", text: `The innings ended at ${s.score} after ${s.overs} overs.` },
+    { id: "boundaries", text: `The batting side hit ${boundaries} boundaries.` },
+    { id: "rate", text: `The run rate was ${s.runRate}.` }
+  ];
+  if (top) facts.push({ id: "top", text: `${top.batsman} scored ${top.runs} runs.` });
+  const update = db.prepare(`
+    INSERT INTO innings_summaries(match_id, innings, highlights) VALUES (?, ?, ?)
+    ON CONFLICT(match_id, innings) DO UPDATE SET highlights = excluded.highlights
+  `);
+  const id = m.id, innings = m.innings;
+  update.run(id, innings, JSON.stringify(facts.map(fact => fact.text)));
+  if (matchAI.configured) {
+    matchAI.selectFacts("Choose the three most informative innings highlights.", facts)
+      .then(lines => {
+        if (lines.length === 3) update.run(id, innings, JSON.stringify(lines));
+      }).catch(() => {});
+  }
+}
+
+function startSecondInnings(m, firstInningsRuns) {
+  saveInningsHighlights(m);
+  m.target = firstInningsRuns + 1;
+  m.innings += 1;
+
+  sim.innings = m.innings;
+  sim.batter = 0;
+  sim.bowler = 0;
+  sim.lastOver = -1;
+
+  broadcast(m.id, {
+    type: "innings",
+    innings: m.innings,
+    target: m.target
+  });
+
+  console.log("Second innings started. Target:", m.target);
+}
+
+function startNextMatch(m, result) {
+  saveInningsHighlights(m);
+  m.innings += 1;
+  m.target = null;
+  m.completed = false;
+  m.status = "LIVE";
+  sim.innings = m.innings;
+  sim.batter = 0;
+  sim.bowler = 0;
+  sim.lastOver = -1;
+  broadcast(m.id, { type: "match-cycle", innings: m.innings, result });
+}
+
+// SIMULATOR
 function simulateBall() {
   const m = getMatch("demo");
 
-  if (!m || !sim.running) return;
+  if (!m || !sim.running || m.completed) return;
 
   let s = stats(m.id, m.innings);
 
-  // INNINGS COMPLETED
-  if (s.legalBalls >= 120 || s.wickets >= 10) {
+  // CHECK INNINGS END
+  if (s.legalBalls >= MAX_BALLS || s.wickets >= 10) {
     const completedOver = Math.ceil(s.legalBalls / 6);
 
     if (completedOver > 0) {
       scoreOver(m.id, m.innings, completedOver);
     }
 
-    if (m.innings === 1) {
-      m.target = s.runs + 1;
-      m.innings = 2;
-    } else {
-      m.innings = 1;
-      m.target = 220;
+    if (m.innings % 2 === 1) {
+      startSecondInnings(m, s.runs);
+      return;
     }
 
-    sim.batter = 0;
-    sim.bowler = 0;
-    sim.lastOver = -1;
+    // SECOND INNINGS FINISHED
+    let result = "Match tied";
 
-    broadcast(m.id, {
-      type: "innings",
-      innings: m.innings,
-      target: m.target
-    });
+    const firstScore = m.target - 1;
 
-    s = stats(m.id, m.innings);
+    if (s.runs >= m.target) {
+      result = `${m.team2} won the match`;
+    } else if (s.runs < firstScore) {
+      result = `${m.team1} won the match`;
+    }
+
+    startNextMatch(m, result);
+    return;
   }
 
-  // ONE-BASED OVER NUMBER
+  // STOP SECOND INNINGS IF TARGET REACHED
+  if (m.innings % 2 === 0 && s.runs >= m.target) {
+    scoreOver(m.id, m.innings, Math.ceil(s.legalBalls / 6));
+    const result = `${m.team2} won the match`;
+    startNextMatch(m, result);
+
+    console.log("T20 MATCH COMPLETED:", result);
+    return;
+  }
+
   const over = Math.floor(s.legalBalls / 6) + 1;
   const ballNo = (s.legalBalls % 6) + 1;
 
   // SCORE PREVIOUS OVER
-  if (
-    sim.lastOver !== -1 &&
-    over !== sim.lastOver
-  ) {
-    scoreOver(
-      m.id,
-      m.innings,
-      sim.lastOver
-    );
+  if (sim.lastOver !== -1 && over !== sim.lastOver) {
+    scoreOver(m.id, m.innings, sim.lastOver);
   }
 
   sim.lastOver = over;
 
-  const values = [
-    0, 1, 1, 2, 1,
-    4, 0, 6, 2, 1
+  const values = [0, 1, 1, 2, 1, 4, 0, 6, 2, 1];
+
+  const sampledRuns = values[
+    Math.floor(Math.random() * values.length)
   ];
 
-  const runs =
-    values[Math.floor(Math.random() * values.length)];
-
   const wicket = Math.random() < 0.035;
+  const runs = wicket ? 0 : sampledRuns;
 
-  const batter =
-    m.batsmen[sim.batter % m.batsmen.length];
+  const batter = m.batsmen[
+    sim.batter % m.batsmen.length
+  ];
 
-  const bowler =
-    m.bowlers[sim.bowler % m.bowlers.length];
+  const bowler = m.bowlers[
+    sim.bowler % m.bowlers.length
+  ];
 
   saveBall(m.id, {
     innings: m.innings,
@@ -1153,26 +1171,32 @@ function simulateBall() {
   }
 
   if (ballNo === 6) {
+    scoreOver(m.id, m.innings, over);
     sim.bowler =
       (sim.bowler + 1) % m.bowlers.length;
   }
 }
 
-
- // START SERVER
-
-sim.running = true;
-
+// START SERVER
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  console.log(`Server running on port ${PORT}`);
+  console.log("Krikbuzz Live T20 Simulator Ready!");
 
-  console.log("Krikbuzz Live Simulator Started!");
-
-  setInterval(() => {
-    try {
-      simulateBall();
-    } catch (error) {
-      console.error("Simulator Error:", error);
+  const latest = db.prepare(
+    "SELECT innings FROM balls WHERE match_id = ? ORDER BY seq DESC LIMIT 1"
+  ).get("demo");
+  const m = getMatch("demo");
+  if (latest) {
+    m.innings = latest.innings;
+    sim.innings = latest.innings;
+    if (m.innings % 2 === 0) {
+      m.target = stats(m.id, m.innings - 1).runs + 1;
     }
-  }, 3000);
+    const current = stats(m.id, m.innings);
+    sim.lastOver = current.legalBalls ? Math.ceil(current.legalBalls / 6) : -1;
+    sim.batter = current.wickets % m.batsmen.length;
+    sim.bowler = Math.floor(current.legalBalls / 6) % m.bowlers.length;
+  }
+  sim.running = true;
+  setInterval(simulateBall, 2500);
 });

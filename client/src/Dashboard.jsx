@@ -2,7 +2,8 @@
 import React, {
   useEffect,
   useState,
-  useCallback
+  useCallback,
+  useRef
 } from "react";
 
 import {
@@ -16,8 +17,9 @@ import {
 } from "lucide-react";
 
 import "./App.css";
+import AskMatch from "./AskMatch";
 
-const API_URL = "https://krikbuzz-live-q1x7.onrender.com";
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const MATCH_ID = "demo";
 
 const playerPhotos = {
@@ -52,6 +54,7 @@ function PlayerAvatar({ name, className = "player-avatar" }) {
 export default function Dashboard({ initialShowLogin = false }) {
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
+  const lastSeq = useRef(0);
   const [scorecard, setScorecard] = useState([]);
   const [summary, setSummary] = useState(null);
   const [chat, setChat] = useState([]);
@@ -142,7 +145,7 @@ export default function Dashboard({ initialShowLogin = false }) {
         ),
         fetch(
           `${API_URL}/api/matches/${MATCH_ID}/chat`
-        )
+        ).catch(() => ({ ok: false }))
       ]);
 
       if (ballsRes.ok) {
@@ -152,7 +155,10 @@ export default function Dashboard({ initialShowLogin = false }) {
           ? data
           : data.balls || [];
 
-        setBalls(list);
+        setBalls(previous => {
+          const merged = new Map([...previous, ...list].map(ball => [ball.seq, ball]));
+          return [...merged.values()].sort((a, b) => a.seq - b.seq).slice(-300);
+        });
       }
 
       if (scoreRes.ok) {
@@ -191,63 +197,60 @@ export default function Dashboard({ initialShowLogin = false }) {
 
   // WEBSOCKET LIVE CONNECTION
   useEffect(() => {
-    let socket = null;
-    let refreshTimer = null;
-    let reconnectTimer = null;
-    let isMounted = true;
+    let socket;
+    let reconnectTimer;
+    let stopped = false;
 
-    const connectWebSocket = () => {
-      if (!isMounted) return;
-
-      const wsUrl =
-        API_URL.replace(/^http/, "ws") +
-        `/ws?matchId=${MATCH_ID}`;
-
-      socket = new WebSocket(wsUrl);
-
-      socket.onopen = () => {
-        console.log("Krikbuzz WebSocket Connected");
-      };
-
-      
-    socket.onmessage = (event) => {
-  try {
-    const data = JSON.parse(event.data);
-
-    if (data.type === "ball") {
-      console.log("New live ball:", data.seq);
-
-      if (!refreshTimer) {
-        refreshTimer = setTimeout(() => {
-          refreshTimer = null;
-
-          if (isMounted) {
+    const connect = () => {
+      if (stopped) return;
+      const address = API_URL.replace(/^http/, "ws");
+      socket = new WebSocket(address + `/ws?matchId=${MATCH_ID}&since=${lastSeq.current}`);
+      socket.onmessage = event => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === "ball") {
+            lastSeq.current = Math.max(lastSeq.current, data.seq);
+            setBalls(previous => {
+              const merged = new Map(previous.map(ball => [ball.seq, ball]));
+              merged.set(data.seq, data.ball);
+              return [...merged.values()].sort((a, b) => a.seq - b.seq).slice(-300);
+            });
+            if (data.stats) {
+              setMatch(previous => previous ? {
+                ...previous, ...data.stats, latestSeq: data.seq,
+                ballsRemaining: Math.max(0, 120 - data.stats.legalBalls),
+                runsNeeded: Math.max(0, (previous.target || 0) - data.stats.runs)
+              } : previous);
+            }
+          } else if (data.type === "chat") {
+            setChat(previous => previous.some(item => item.id === data.message.id)
+              ? previous : [...previous, data.message].slice(-50));
+          } else if (data.type === "commentary") {
+            setBalls(previous => previous.map(ball => ball.seq === data.seq
+              ? { ...ball, commentary: data.commentary } : ball));
+          } else if (data.type === "innings" || data.type === "match-cycle") {
+            loadData();
+          } else if (data.type === "match-reset") {
+            lastSeq.current = 0;
+            setBalls([]);
             loadData();
           }
-        }, 5000);
-      }
-    }
-  } catch (error) {
-    console.error("WebSocket message error:", error);
-  }
-};
+        } catch (error) {
+          console.error("Live update error:", error);
+        }
+      };
+      socket.onclose = () => {
+        if (!stopped) reconnectTimer = setTimeout(connect, 1500);
+      };
+      socket.onerror = () => socket.close();
     };
-
-    connectWebSocket();
-
+    connect();
     return () => {
-      isMounted = false;
-
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-      }
-
-      if (socket) {
-        socket.close();
-      }
+      stopped = true;
+      clearTimeout(reconnectTimer);
+      socket?.close();
     };
   }, [loadData]);
-
   // AUTO REFRESH FALLBACK
   useEffect(() => {
     const timer = setInterval(loadData, 15000);
@@ -258,11 +261,10 @@ export default function Dashboard({ initialShowLogin = false }) {
   // PREDICTION + LEADERBOARD
   const legalBalls = Number(match?.legalBalls ?? 0);
   const currentOver = Math.floor(legalBalls / 6);
-  const nextOver = currentOver + 1;
+  const nextOver = currentOver + 1 + (legalBalls % 6 ? 1 : 0);
   const predictionOpen =
     Boolean(match) &&
-    legalBalls % 6 === 0 &&
-    legalBalls < 120 &&
+    nextOver <= 20 &&
     Number(match?.wickets ?? summary?.wickets ?? 0) < 10;
 
   const loadLeaderboard = useCallback(async () => {
@@ -886,6 +888,15 @@ export default function Dashboard({ initialShowLogin = false }) {
 
           </section>
 
+          {summary?.lastInnings && (
+            <section className="side-card">
+              <h3>Innings {summary.lastInnings.innings} highlights</h3>
+              <ul>
+                {summary.lastInnings.highlights.map(line => <li key={line}>{line}</li>)}
+              </ul>
+            </section>
+          )}
+
           {/* MATCH PREDICTION + LEADERBOARD */}
           <section className="side-card prediction-card" id="prediction">
             <div className="side-heading">
@@ -1020,6 +1031,7 @@ export default function Dashboard({ initialShowLogin = false }) {
 
           </section>
 
+          <AskMatch apiUrl={API_URL} matchId={MATCH_ID} />
         </aside>
 
       </main>

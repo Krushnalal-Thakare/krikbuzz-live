@@ -12,7 +12,7 @@ import {
   UserRound
 } from "lucide-react";
 import "./App.css";
-const API_URL = "https://krikbuzz-live-q1x7.onrender.com";
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 const players = [
   { name: "VIRAT KOHLI", image: "/players/virat-kohli.jpg" },

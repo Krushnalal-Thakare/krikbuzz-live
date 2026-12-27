@@ -3873,3 +3873,32 @@ body {
 .leaderboard-title { color: #ffc451; font-size: 15px; margin: 17px 0 12px; }
 .leaderboard-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.09); color: #e5edf8; font-size: 13px; }
 .leaderboard-row strong { color: #ffc451; white-space: nowrap; }
+.ask-card form {
+  display: grid;
+  gap: 0.65rem;
+}
+.ask-card input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.7rem;
+  border: 1px solid #45625b;
+  border-radius: 8px;
+  background: #10221e;
+  color: #fff;
+}
+.ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.ask-actions button {
+  padding: 0.55rem 0.9rem;
+  border: 1px solid #4e8975;
+  border-radius: 8px;
+  background: #173d31;
+  color: #fff;
+  cursor: pointer;
+}
+.ask-card [role="status"] {
+  margin-top: 0.75rem;
+}
