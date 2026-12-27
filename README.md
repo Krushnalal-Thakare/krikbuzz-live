@@ -1,5 +1,7 @@
 # Krikbuzz Live
 
+#Live Link-https://krikbuzz-live-yymj.vercel.app/
+
 A mobile-friendly cricket match centre with a continuously simulated demo match, live scores, commentary, predictions, fan chat and a match assistant.
 
 ## Run locally
